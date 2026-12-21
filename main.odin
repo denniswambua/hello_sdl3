@@ -1,42 +1,40 @@
 package main
 
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import sdl "vendor:sdl3"
 
 default_context: runtime.Context
-
-frag_shader_code := #load("shaders/fragment.glsl")
-vert_shader_code := #load("shaders/vertex.glsl")
 
 main :: proc() {
 	context.logger = log.create_console_logger()
 	default_context = context
 
 	sdl.SetLogPriorities(.VERBOSE)
-	sdl.SetLogOutputFunction(
-		proc "c" (
-			userdata: rawptr,
-			category: sdl.LogCategory,
-			priority: sdl.LogPriority,
-			message: cstring,
-		) {
-			context = default_context
-			log.debugf("SDL {} [{}]: {}", category, priority, message)
-		},
-		nil,
-	)
+	// sdl.SetLogOutputFunction(
+	// 	proc "c" (
+	// 		userdata: rawptr,
+	// 		category: sdl.LogCategory,
+	// 		priority: sdl.LogPriority,
+	// 		message: cstring,
+	// 	) {
+	// 		context = default_context
+	// 		log.debugf("SDL {} [{}]: {}", category, priority, message)
+	// 	},
+	// 	nil,
+	// )
 
 	ok := sdl.Init({.VIDEO}); assert(ok)
 
 	window := sdl.CreateWindow("Hello SDL3", 1280, 780, {}); assert(window != nil)
 
-	gpu := sdl.CreateGPUDevice({.SPIRV}, true, nil); assert(gpu != nil)
+	gpu := sdl.CreateGPUDevice({.SPIRV, .MSL}, true, nil); assert(gpu != nil)
 
 	ok = sdl.ClaimWindowForGPUDevice(gpu, window); assert(ok)
 
-	vert_shader := load_shader(gpu, vert_shader_code, .VERTEX)
-	frag_shader := load_shader(gpu, frag_shader_code, .FRAGMENT)
+	vert_shader := load_shader(gpu, "shaders/vertex", .VERTEX)
+	frag_shader := load_shader(gpu, "shaders/fragment", .FRAGMENT)
 
 	pipeline := sdl.CreateGPUGraphicsPipeline(
 		gpu,
@@ -100,16 +98,45 @@ main :: proc() {
 
 load_shader :: proc(
 	device: ^sdl.GPUDevice,
-	code: []u8,
+	name: string,
 	stage: sdl.GPUShaderStage,
 ) -> ^sdl.GPUShader {
+	formats := sdl.GetGPUShaderFormats(device)
+
+	path: cstring
+	format: sdl.GPUShaderFormat
+	entrypoint: cstring
+	switch {
+	case .MSL in formats:
+		// spirv-cross renames `main` to `main0` in generated MSL.
+		path = fmt.ctprintf("%s.msl", name)
+		format = {.MSL}
+		entrypoint = "main0"
+	case .SPIRV in formats:
+		path = fmt.ctprintf("%s.spv", name)
+		format = {.SPIRV}
+		entrypoint = "main"
+	case:
+		log.error("GPU backend supports neither MSL nor SPIR-V shaders")
+		return nil
+	}
+
+	code_size: uint
+	code := sdl.LoadFile(path, &code_size)
+	if code == nil {
+		fmt.eprintln("Couldn't load shader %s: %s", path, sdl.GetError())
+		return nil
+	}
+	defer sdl.free(code)
+
+
 	return sdl.CreateGPUShader(
 		device,
 		{
-			code_size = len(code),
-			code = raw_data(code),
-			entrypoint = "main",
-			format = {.SPIRV},
+			code_size = code_size,
+			code = ([^]u8)(code),
+			entrypoint = entrypoint,
+			format = format,
 			stage = stage,
 		},
 	)
