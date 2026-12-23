@@ -49,11 +49,14 @@ main :: proc() {
 	}
 
 	vertices := []Vertex_Data {
-		{pos = {-0.5, -0.5, 0}, color = {1, 0, 0, 1}},
-		{pos = {0, 0.5, 0}, color = {0, 1, 0, 1}},
-		{pos = {0.5, -0.5, 0}, color = {0, 0, 1, 1}},
+		{pos = {-0.5, 0.5, 0}, color = {1, 0, 0, 1}}, // top left
+		{pos = {0.5, 0.5, 0}, color = {0, 1, 1, 1}}, // top right
+		{pos = {-0.5, -0.5, 0}, color = {0, 1, 1, 1}}, // bottom left
+		{pos = {0.5, -0.5, 0}, color = {0, 0, 1, 1}}, //bottom right
 	}
 
+	indices := []u16{0, 1, 2, 2, 1, 3}
+	indices_byte_size := len(indices) * size_of(indices[0])
 
 	vertex_attributes := []sdl.GPUVertexAttribute {
 		{
@@ -73,15 +76,18 @@ main :: proc() {
 	verticies_byte_size := len(vertices) * size_of(vertices[0])
 	// create vertex buffer
 	vertex_buff := sdl.CreateGPUBuffer(gpu, {usage = {.VERTEX}, size = u32(verticies_byte_size)})
+	indices_buff := sdl.CreateGPUBuffer(gpu, {usage = {.INDEX}, size = u32(indices_byte_size)})
+
 	// upload vertex data to vertex buffer
 	//- create transfer buffer
 	transfer_buff := sdl.CreateGPUTransferBuffer(
 		gpu,
-		{usage = .UPLOAD, size = u32(verticies_byte_size)},
+		{usage = .UPLOAD, size = u32(verticies_byte_size + indices_byte_size)},
 	)
 	// - map transfer buffer mem and cop from cpu
-	transfer_mem := sdl.MapGPUTransferBuffer(gpu, transfer_buff, false)
+	transfer_mem := transmute([^]byte)sdl.MapGPUTransferBuffer(gpu, transfer_buff, false)
 	mem.copy(transfer_mem, raw_data(vertices), verticies_byte_size)
+	mem.copy(transfer_mem[verticies_byte_size:], raw_data(indices), indices_byte_size)
 	sdl.UnmapGPUTransferBuffer(gpu, transfer_buff)
 
 	copy_cmd_buff := sdl.AcquireGPUCommandBuffer(gpu)
@@ -90,6 +96,12 @@ main :: proc() {
 		copy_pass,
 		{transfer_buffer = transfer_buff},
 		{buffer = vertex_buff, size = u32(verticies_byte_size)},
+		false,
+	)
+	sdl.UploadToGPUBuffer(
+		copy_pass,
+		{transfer_buffer = transfer_buff, offset = u32(verticies_byte_size)},
+		{buffer = indices_buff, size = u32(indices_byte_size)},
 		false,
 	)
 
@@ -200,7 +212,9 @@ main :: proc() {
 				1,
 			)
 			sdl.PushGPUVertexUniformData(cmd_buf, 0, &ubo, size_of(ubo))
-			sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
+			sdl.BindGPUIndexBuffer(render_pass, {buffer = indices_buff}, ._16BIT)
+			//sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
+			sdl.DrawGPUIndexedPrimitives(render_pass, 6, 1, 0, 0, 0)
 			sdl.EndGPURenderPass(render_pass)
 		}
 
