@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:math/linalg"
+import "core:mem"
 import sdl "vendor:sdl3"
 
 default_context: runtime.Context
@@ -39,12 +40,83 @@ main :: proc() {
 	vert_shader := load_shader(gpu, "shaders/vertex", .VERTEX, 1); assert(vert_shader != nil)
 	frag_shader := load_shader(gpu, "shaders/fragment", .FRAGMENT, 0); assert(frag_shader != nil)
 
+	// Describe vertex attributes and vertex buffers in the pipeline
+	// Create vertex data
+	Vec3 :: [3]f32
+	Vertex_Data :: struct {
+		pos:   Vec3,
+		color: sdl.FColor,
+	}
+
+	vertices := []Vertex_Data {
+		{pos = {-0.5, -0.5, 0}, color = {1, 0, 0, 1}},
+		{pos = {0, 0.5, 0}, color = {0, 1, 0, 1}},
+		{pos = {0.5, -0.5, 0}, color = {0, 0, 1, 1}},
+	}
+
+
+	vertex_attributes := []sdl.GPUVertexAttribute {
+		{
+			buffer_slot = 0,
+			location = 0,
+			format = .FLOAT3,
+			offset = u32(offset_of(Vertex_Data, pos)),
+		},
+		{
+			buffer_slot = 0,
+			location = 1,
+			format = .FLOAT4,
+			offset = u32(offset_of(Vertex_Data, color)),
+		},
+	}
+
+	verticies_byte_size := len(vertices) * size_of(vertices[0])
+	// create vertex buffer
+	vertex_buff := sdl.CreateGPUBuffer(gpu, {usage = {.VERTEX}, size = u32(verticies_byte_size)})
+	// upload vertex data to vertex buffer
+	//- create transfer buffer
+	transfer_buff := sdl.CreateGPUTransferBuffer(
+		gpu,
+		{usage = .UPLOAD, size = u32(verticies_byte_size)},
+	)
+	// - map transfer buffer mem and cop from cpu
+	transfer_mem := sdl.MapGPUTransferBuffer(gpu, transfer_buff, false)
+	mem.copy(transfer_mem, raw_data(vertices), verticies_byte_size)
+	sdl.UnmapGPUTransferBuffer(gpu, transfer_buff)
+
+	copy_cmd_buff := sdl.AcquireGPUCommandBuffer(gpu)
+	copy_pass := sdl.BeginGPUCopyPass(copy_cmd_buff)
+	sdl.UploadToGPUBuffer(
+		copy_pass,
+		{transfer_buffer = transfer_buff},
+		{buffer = vertex_buff, size = u32(verticies_byte_size)},
+		false,
+	)
+
+	sdl.EndGPUCopyPass(copy_pass)
+	ok = sdl.SubmitGPUCommandBuffer(copy_cmd_buff)
+
+	sdl.ReleaseGPUTransferBuffer(gpu, transfer_buff)
+	// - begin copy pass
+	// -  invoke copy commands
+	// - end copy pass and submit
+
+
 	pipeline := sdl.CreateGPUGraphicsPipeline(
 		gpu,
 		{
 			vertex_shader = vert_shader,
 			fragment_shader = frag_shader,
 			primitive_type = .TRIANGLELIST,
+			vertex_input_state = {
+				num_vertex_buffers = 1,
+				vertex_buffer_descriptions = &(sdl.GPUVertexBufferDescription {
+						slot = 0,
+						pitch = size_of(Vertex_Data),
+					}),
+				num_vertex_attributes = u32(len(vertex_attributes)),
+				vertex_attributes = raw_data(vertex_attributes),
+			},
 			target_info = {
 				num_color_targets = 1,
 				color_target_descriptions = &(sdl.GPUColorTargetDescription {
@@ -120,6 +192,13 @@ main :: proc() {
 			}
 			render_pass := sdl.BeginGPURenderPass(cmd_buf, &color_target, 1, nil)
 			sdl.BindGPUGraphicsPipeline(render_pass, pipeline)
+			//bind vertex buffer to the render call
+			sdl.BindGPUVertexBuffers(
+				render_pass,
+				0,
+				&(sdl.GPUBufferBinding{buffer = vertex_buff, offset = 0}),
+				1,
+			)
 			sdl.PushGPUVertexUniformData(cmd_buf, 0, &ubo, size_of(ubo))
 			sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
 			sdl.EndGPURenderPass(render_pass)
