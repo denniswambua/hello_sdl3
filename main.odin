@@ -6,6 +6,7 @@ import "core:log"
 import "core:math/linalg"
 import "core:mem"
 import sdl "vendor:sdl3"
+import sdl_image "vendor:sdl3/image"
 
 default_context: runtime.Context
 
@@ -37,8 +38,32 @@ main :: proc() {
 
 	ok = sdl.ClaimWindowForGPUDevice(gpu, window); assert(ok)
 
-	vert_shader := load_shader(gpu, "shaders/vertex", .VERTEX, 1); assert(vert_shader != nil)
-	frag_shader := load_shader(gpu, "shaders/fragment", .FRAGMENT, 0); assert(frag_shader != nil)
+	vert_shader := load_shader(gpu, "shaders/vertex", .VERTEX, 1, 0); assert(vert_shader != nil)
+	frag_shader := load_shader(
+		gpu,
+		"shaders/fragment",
+		.FRAGMENT,
+		0,
+		1,
+	); assert(frag_shader != nil)
+
+	// Load the pixels
+	// Create texture on gpu
+	load_cmd_buff := sdl.AcquireGPUCommandBuffer(gpu)
+	load_copy_pass := sdl.BeginGPUCopyPass(load_cmd_buff)
+	img_size: [2]i32
+	texture := sdl_image.LoadGPUTexture(
+		gpu,
+		load_copy_pass,
+		"assets/cobblestone_1.png",
+		&img_size.x,
+		&img_size.y,
+	)
+	sdl.EndGPUCopyPass(load_copy_pass)
+	ok = sdl.SubmitGPUCommandBuffer(load_cmd_buff)
+	// assign texture coordinates to vertices
+	//create a sampler for the shader
+	//make shader sample colors from textures
 
 	// Describe vertex attributes and vertex buffers in the pipeline
 	// Create vertex data
@@ -46,13 +71,16 @@ main :: proc() {
 	Vertex_Data :: struct {
 		pos:   Vec3,
 		color: sdl.FColor,
+		uv:    [2]f32,
 	}
 
+	WHITE := sdl.FColor{1, 1, 1, 1}
+
 	vertices := []Vertex_Data {
-		{pos = {-0.5, 0.5, 0}, color = {1, 0, 0, 1}}, // top left
-		{pos = {0.5, 0.5, 0}, color = {0, 1, 1, 1}}, // top right
-		{pos = {-0.5, -0.5, 0}, color = {0, 1, 1, 1}}, // bottom left
-		{pos = {0.5, -0.5, 0}, color = {0, 0, 1, 1}}, //bottom right
+		{pos = {-0.5, 0.5, 0}, color = WHITE, uv = {0, 0}}, // top left
+		{pos = {0.5, 0.5, 0}, color = WHITE, uv = {1, 0}}, // top right
+		{pos = {-0.5, -0.5, 0}, color = WHITE, uv = {0, 1}}, // bottom left
+		{pos = {0.5, -0.5, 0}, color = WHITE, uv = {1, 1}}, //bottom right
 	}
 
 	indices := []u16{0, 1, 2, 2, 1, 3}
@@ -70,6 +98,12 @@ main :: proc() {
 			location = 1,
 			format = .FLOAT4,
 			offset = u32(offset_of(Vertex_Data, color)),
+		},
+		{
+			buffer_slot = 0,
+			location = 2,
+			format = .FLOAT2,
+			offset = u32(offset_of(Vertex_Data, uv)),
 		},
 	}
 
@@ -109,6 +143,8 @@ main :: proc() {
 	ok = sdl.SubmitGPUCommandBuffer(copy_cmd_buff)
 
 	sdl.ReleaseGPUTransferBuffer(gpu, transfer_buff)
+
+	sampler := sdl.CreateGPUSampler(gpu, {})
 	// - begin copy pass
 	// -  invoke copy commands
 	// - end copy pass and submit
@@ -212,6 +248,12 @@ main :: proc() {
 				1,
 			)
 			sdl.PushGPUVertexUniformData(cmd_buf, 0, &ubo, size_of(ubo))
+			sdl.BindGPUFragmentSamplers(
+				render_pass,
+				0,
+				&(sdl.GPUTextureSamplerBinding{texture = texture, sampler = sampler}),
+				1,
+			)
 			sdl.BindGPUIndexBuffer(render_pass, {buffer = indices_buff}, ._16BIT)
 			//sdl.DrawGPUPrimitives(render_pass, 3, 1, 0, 0)
 			sdl.DrawGPUIndexedPrimitives(render_pass, 6, 1, 0, 0, 0)
@@ -227,6 +269,7 @@ load_shader :: proc(
 	name: string,
 	stage: sdl.GPUShaderStage,
 	num_uniform_buffers: u32,
+	num_samplers: u32,
 ) -> ^sdl.GPUShader {
 	formats := sdl.GetGPUShaderFormats(device)
 
@@ -266,6 +309,7 @@ load_shader :: proc(
 			format = format,
 			stage = stage,
 			num_uniform_buffers = num_uniform_buffers,
+			num_samplers = num_samplers,
 		},
 	)
 }
